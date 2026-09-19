@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>The Long Night - Open World</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #12121a; color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 20px; left: 20px; pointer-events: none; text-shadow: 2px 2px 4px rgba(0,0,0,0.5); }
+        .highlight { color: #00ffff; font-weight: bold; }
+        .stat-box { background: rgba(0,0,0,0.4); padding: 15px; border-radius: 8px; border-left: 4px solid #00ffff; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div class="stat-box">
+            <h2 style="margin:0 0 10px 0;">THE LONG NIGHT</h2>
+            <p>Level: <span id="levelText" class="highlight">1</span></p>
+            <p>Score: <span id="scoreText" class="highlight">0</span></p>
+            <p>Health: <span id="healthText" class="highlight">100</span></p>
+            <p>Crystal: <span id="cooldownText" class="highlight">Ready</span></p>
+        </div>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// --- TEXTURES ---
+const textures = {
+    player: new Image(),
+    wight: new Image(),
+    walker: new Image(),
+    giant: new Image(),
+    ice_dragon: new Image(),
+    red_dragon: new Image(),
+    background: new Image(),
+    rock: new Image(), 
+    windmill: new Image()
+};
+textures.player.src = 'jon_snow.png';
+textures.wight.src = 'S_white_walker.png';
+textures.walker.src = 'white_walker.png';
+textures.giant.src = 'giant_wildling.png';
+textures.ice_dragon.src = 'ice_dragon.png';
+textures.red_dragon.src = 'red_dragon.png';
+textures.background.src = 'snow_1.png';
+textures.rock.src = 'rock_1.png'; 
+textures.windmill.src = 'windmill_1.png';
+
+function isImageReady(img) {
+    return img.complete && img.naturalWidth !== 0;
+}
+
+// --- GAME STATE ---
+let score = 0;
+let level = 1;
+let gameOver = false;
+const keys = {};
+let mouseX = 0, mouseY = 0;
+const zoom = 0.8; 
+
+// Player Stats
+const player = {
+    x: 0, y: 0,
+    size: 75,
+    speed: 3, 
+    health: 1000,
+    crystalCooldown: 0,
+    crystalMaxCooldown: 45,
+    swordActive: 0,
+    swordRange: 100
+};
+
+const camera = { x: 0, y: 0 };
+const projectiles = [];
+const enemies = [];
+const particles = [];
+const scenery = []; 
+
+// --- SCENERY GENERATOR ---
+for (let i = 0; i < 1500; i++) {
+    const isRock = Math.random() > 0.10; // 90% rocks, 10% windmills
+    scenery.push({
+        x: (Math.random() - 0.5) * 20000,
+        y: (Math.random() - 0.5) * 20000,
+        type: isRock ? 'rock' : 'windmill',
+        // Windmills are much larger than rocks
+        size: isRock ? Math.random() * 40 + 50 : Math.random() * 90 + 250 
+    });
+}
+
+// --- INPUTS ---
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+window.addEventListener('mousedown', e => {
+    if (e.button === 0 && player.crystalCooldown <= 0 && !gameOver) {
+        shootCrystal();
+        player.crystalCooldown = player.crystalMaxCooldown;
+    }
+});
+window.addEventListener('keydown', e => {
+    if (e.code === 'Space' && player.swordActive <= 0 && !gameOver) {
+        player.swordActive = 15; 
+        checkSwordHit();
+    }
+});
+
+// --- LOGIC ---
+function shootCrystal() {
+    const worldMouseX = (mouseX / zoom) + camera.x;
+    const worldMouseY = (mouseY / zoom) + camera.y;
+    const angle = Math.atan2(worldMouseY - player.y, worldMouseX - player.x);
+    
+    const projectileSize = Math.min(25, 6 + (level * 0.5)); 
+    
+    projectiles.push({
+        x: player.x,
+        y: player.y,
+        radius: projectileSize,
+        vx: Math.cos(angle) * 10,
+        vy: Math.sin(angle) * 10
+    });
+}
+
+function spawnEnemy() {
+    const rand = Math.random();
+    let e = { type: '', size: 0, speed: 0, health: 0, color: '', score: 0, damage: 0, img: null };
+
+    if (rand < 0.6) {
+        e = { type: 'wight', size: 65, speed: 1.8, health: 2 + (level * 0.2), color: '#a3c2c2', score: 5, damage: 0.1, img: textures.wight };
+    } else if (rand < 0.8) {
+        e = { type: 'walker', size: 70, speed: 1.7, health: 5 + (level * 0.5), color: '#00ffff', score: 15, damage: 0.2, img: textures.walker };
+    } else if (rand < 0.92) {
+        e = { type: 'giant', size: 90, speed: 1.5, health: 12 + (level * 1), color: '#5c5c8a', score: 50, damage: 0.5, img: textures.giant };
+    } else if (rand < 0.97) {
+        e = { type: 'ice_dragon', size: 130, speed: 2.1, health: 27 + (level * 2), color: '#4d94ff', score: 100, damage: 0.8, img: textures.ice_dragon };
+    } else {
+        e = { type: 'red_dragon', size: 140, speed: 2.0, health: 40 + (level * 2), color: '#b22222', score: 150, damage: 1.0, img: textures.red_dragon };
+    }
+
+    const angle = Math.random() * Math.PI * 2;
+    const dist = (Math.max(canvas.width, canvas.height) / zoom) * 0.6;
+    enemies.push({
+        ...e,
+        x: player.x + Math.cos(angle) * dist,
+        y: player.y + Math.sin(angle) * dist
+    });
+}
+
+function createExplosion(x, y, color, amount) {
+    for (let i = 0; i < amount; i++) {
+        particles.push({
+            x, y,
+            vx: (Math.random() - 0.5) * 8,
+            vy: (Math.random() - 0.5) * 8,
+            life: 1.0,
+            decay: 0.02 + Math.random() * 0.02,
+            color: Math.random() > 0.5 ? color : '#fff',
+            size: Math.random() * 5 + 5
+        });
+    }
+}
+
+function checkSwordHit() {
+    const range = Math.min(250, player.swordRange + (level * 2));
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        if (Math.hypot(player.x - e.x, player.y - e.y) < range + e.size/2) {
+            e.health -= 5;
+            if (e.health <= 0) {
+                score += e.score;
+                createExplosion(e.x, e.y, e.color, 15);
+                enemies.splice(i, 1);
+            }
+        }
+    }
+}
+
+function update() {
+    if (gameOver) return;
+
+    level = Math.floor(score / 500) + 1;
+
+    if (keys['KeyW']) player.y -= player.speed;
+    if (keys['KeyS']) player.y += player.speed;
+    if (keys['KeyA']) player.x -= player.speed;
+    if (keys['KeyD']) player.x += player.speed;
+
+    camera.x = player.x - (canvas.width / 2) / zoom;
+    camera.y = player.y - (canvas.height / 2) / zoom;
+
+    if (player.crystalCooldown > 0) player.crystalCooldown--;
+    if (player.swordActive > 0) player.swordActive--;
+
+    document.getElementById('levelText').innerText = level;
+    document.getElementById('scoreText').innerText = score;
+    document.getElementById('healthText').innerText = Math.ceil(player.health);
+    document.getElementById('cooldownText').innerText = player.crystalCooldown > 0 ? "RECHARGING" : "READY";
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+        if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+        let p = projectiles[i];
+        p.x += p.vx; p.y += p.vy;
+        if (Math.hypot(p.x - player.x, p.y - player.y) > 1500) { projectiles.splice(i, 1); continue; }
+        
+        for (let j = enemies.length - 1; j >= 0; j--) {
+            let e = enemies[j];
+            if (Math.hypot(p.x - e.x, p.y - e.y) < e.size / 2) {
+                e.health -= 2;
+                projectiles.splice(i, 1);
+                if (e.health <= 0) { 
+                    score += e.score; 
+                    createExplosion(e.x, e.y, e.color, 10);
+                    enemies.splice(j, 1); 
+                }
+                break;
+            }
+        }
+    }
+
+    if (Math.random() < 0.02 + (level * 0.005)) spawnEnemy();
+
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        let e = enemies[i];
+        let angle = Math.atan2(player.y - e.y, player.x - e.x);
+        e.x += Math.cos(angle) * e.speed;
+        e.y += Math.sin(angle) * e.speed;
+
+        if (Math.hypot(player.x - e.x, player.y - e.y) < (e.size + player.size) / 2.5) {
+            player.health -= e.damage;
+            if (player.health <= 0) gameOver = true;
+        }
+    }
+}
+
+function draw() {
+    ctx.fillStyle = '#1a1a24';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.scale(zoom, zoom);
+    ctx.translate(-camera.x, -camera.y);
+
+    // 1. Tiling Background (Fixed Sub-pixel rendering gap)
+    if (isImageReady(textures.background)) {
+        const bgW = textures.background.width;
+        const bgH = textures.background.height;
+        const left = Math.floor(camera.x / bgW) * bgW;
+        const top = Math.floor(camera.y / bgH) * bgH;
+        const right = camera.x + canvas.width / zoom;
+        const bottom = camera.y + canvas.height / zoom;
+
+        for (let x = left; x < right + bgW; x += bgW) {
+            for (let y = top; y < bottom + bgH; y += bgH) {
+                // ADDING +2 TO WIDTH AND HEIGHT FIXES THE BLACK LINES
+                ctx.drawImage(textures.background, Math.floor(x), Math.floor(y), bgW + 2, bgH + 2);
+            }
+        }
+    } else {
+        ctx.strokeStyle = '#252533';
+        ctx.lineWidth = 2;
+        const gS = 200;
+        const sX = Math.floor(camera.x / gS) * gS;
+        const sY = Math.floor(camera.y / gS) * gS;
+        for (let x = sX; x < sX + canvas.width/zoom + gS; x += gS) {
+            ctx.beginPath(); ctx.moveTo(x, camera.y); ctx.lineTo(x, camera.y + canvas.height/zoom); ctx.stroke();
+        }
+        for (let y = sY; y < sY + canvas.height/zoom + gS; y += gS) {
+            ctx.beginPath(); ctx.moveTo(camera.x, y); ctx.lineTo(camera.x + canvas.width/zoom, y); ctx.stroke();
+        }
+    }
+
+    // 2. Map Scenery
+    scenery.forEach(s => {
+        if (s.x > camera.x - 200 && s.x < camera.x + (canvas.width/zoom) + 200 &&
+            s.y > camera.y - 200 && s.y < camera.y + (canvas.height/zoom) + 200) {
+            
+            if (s.type === 'rock') {
+                if (isImageReady(textures.rock)) {
+                    ctx.drawImage(textures.rock, s.x - s.size/2, s.y - s.size/2, s.size, s.size);
+                } else {
+                    ctx.fillStyle = '#555'; // Gray fallback for rock
+                    ctx.beginPath(); ctx.arc(s.x, s.y, s.size/2, 0, Math.PI*2); ctx.fill();
+                }
+            } else if (s.type === 'windmill') {
+                if (isImageReady(textures.windmill)) {
+                    ctx.drawImage(textures.windmill, s.x - s.size/2, s.y - s.size/2, s.size, s.size);
+                } else {
+                    ctx.fillStyle = '#8b5a2b'; // Wood-color fallback
+                    ctx.fillRect(s.x - s.size/2, s.y - s.size/2, s.size, s.size);
+                }
+            }
+        }
+    });
+
+    // 3. Death Effects
+    particles.forEach(p => {
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI*2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+
+    // 4. Enemies 
+    enemies.forEach(e => {
+        if (isImageReady(e.img)) {
+            ctx.drawImage(e.img, e.x - e.size/2, e.y - e.size/2, e.size, e.size);
+        } else {
+            ctx.fillStyle = e.color;
+            ctx.fillRect(e.x - e.size/2, e.y - e.size/2, e.size, e.size);
+        }
+    });
+
+    // 5. Projectiles
+    projectiles.forEach(p => {
+        ctx.fillStyle = '#00ffff';
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI*2); ctx.fill();
+    });
+
+    // 6. Player
+    if (isImageReady(textures.player)) {
+        ctx.drawImage(textures.player, player.x - player.size/2, player.y - player.size/2, player.size, player.size);
+    } else {
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(player.x - player.size/2, player.y - player.size/2, player.size, player.size);
+    }
+
+    // 7. Sword Arc
+    if (player.swordActive > 0) {
+        const visualRange = Math.min(250, player.swordRange + (level * 2));
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        ctx.lineWidth = 5;
+        ctx.beginPath(); 
+        ctx.arc(player.x, player.y, visualRange, 0, Math.PI*2); 
+        ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // --- GAME OVER UI ---
+    if (gameOver) {
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.fillStyle = '#00ffff';
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 70px sans-serif';
+        ctx.fillText('WINTER HAS COME', canvas.width/2, canvas.height/2 - 20);
+        ctx.font = '30px sans-serif';
+        ctx.fillStyle = '#fff';
+        ctx.fillText(`Final Score: ${score} | Level: ${level}`, canvas.width/2, canvas.height/2 + 40);
+        ctx.font = '20px sans-serif';
+        ctx.fillText('Refresh page to restart', canvas.width/2, canvas.height/2 + 80);
+    }
+}
+
+function loop() { 
+    update(); 
+    draw(); 
+    requestAnimationFrame(loop); 
+}
+loop();
+</script>
+</body>
+</html>
